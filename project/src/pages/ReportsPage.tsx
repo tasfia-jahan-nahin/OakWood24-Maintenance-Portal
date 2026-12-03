@@ -1,276 +1,251 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Download, FileSpreadsheet, PieChart, TrendingUp } from 'lucide-react';
-import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
+import { useEffect, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/Button';
-import { EmptyState, PageHeader, Spinner } from '@/components/ui/EmptyState';
+import { Card, CardBody, CardHeader, CardTitle } from '@/components/ui/Card';
+import { PageHeader, Spinner } from '@/components/ui/EmptyState';
+import { Input, Textarea } from '@/components/ui/Input';
+import { Modal } from '@/components/ui/Modal';
 import {
-  downloadCSV,
-  enrichCandidates,
-  exportToCSV,
-  fetchCandidates,
-  fetchReminderSettings,
-} from '@/lib/api';
-import {
-  type CandidateWithExpiry,
-  type ComplianceDateField,
-  type ReminderSettings,
-} from '@/types';
-import { COMPLIANCE_DATE_FIELDS, COMPLIANCE_DATE_LABELS, STATUS_LABELS } from '@/types';
+  addDays, deleteWeeks, loadActivity, metricKeys, metrics, monthOf, saveActivity, summarize, weekOf,
+  type Day, type Metric, type OtherWork, type Period, type Report,
+} from '@/lib/activityReports';
+import { portalToday } from '@/lib/monthlyExpirations';
+
+const automatic = new Set<Metric>(['activated', 'inactivated', 'chased']);
+const blankWork: OtherWork = { title: '', quantity: '', description: '' };
+const blankDay: Day = { counts: {}, other: [] };
+const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' });
+const monthFormat = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const formatDate = (value: string) => dateFormat.format(new Date(value));
+const periodLabel = ({ start, end }: Period) => `${formatDate(start)} – ${formatDate(end)}`;
+
+function ReportContent({ report, title }: { report: Report; title: string }) {
+  return <>
+    <h1 className="text-2xl font-bold">{title}</h1>
+    <p>Oakwood24 Maintenance Portal</p>
+    <p>Prepared by {report.author} · {periodLabel(report)}</p>
+    <p className="my-4">During this period, I completed {report.counts.proformas} proformas,
+      resolved {report.counts.queries} queries, gave {report.counts.approvals} approvals, and made {report.counts.calls} calls.
+      {' '}I activated {report.counts.activated} candidates, inactivated {report.counts.inactivated},
+      and chased {report.counts.chased}.</p>
+    <table className="w-full border-collapse text-sm">
+      <thead><tr className="border-b"><th className="p-2 text-left">Activity</th><th className="p-2 text-right">Total</th></tr></thead>
+      <tbody>{metricKeys.map((key) => <tr key={key} className="border-b">
+        <td className="p-2">{metrics[key]}</td><td className="p-2 text-right">{report.counts[key]}</td>
+      </tr>)}</tbody>
+    </table>
+    {!!report.weeks?.length && <>
+      <h2 className="mt-5 text-lg font-semibold">Weekly breakdown</h2>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-xs">
+          <thead><tr className="border-b"><th className="p-1 text-left">Week</th>
+            {metricKeys.map((key) => <th key={key} className="p-1 text-right">{metrics[key]}</th>)}</tr></thead>
+          <tbody>{report.weeks.map((week) => <tr key={week.start} className="border-b">
+            <td className="p-1">{periodLabel(week)}</td>
+            {metricKeys.map((key) => <td key={key} className="p-1 text-right">{week.counts[key]}</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </>}
+    {!!report.other.length && <>
+      <h2 className="mt-5 text-lg font-semibold">Other work completed</h2>
+      <ul className="mt-2 space-y-2">{report.other.map((work, index) => <li key={index}>
+        <strong>{formatDate(work.date)} · {work.title}{work.quantity && ` (${work.quantity})`}</strong>
+        {work.description && <p className="whitespace-pre-wrap">{work.description}</p>}
+      </li>)}</ul>
+    </>}
+  </>;
+}
 
 export function ReportsPage() {
-  const [candidates, setCandidates] = useState<CandidateWithExpiry[]>([]);
-  const [settings, setSettings] = useState<ReminderSettings | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const load = useCallback(async () => {
-    try {
-      const [cands, s] = await Promise.all([fetchCandidates(), fetchReminderSettings()]);
-      setCandidates(enrichCandidates(cands, s));
-      setSettings(s);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const { user, profile } = useAuth();
+  const today = portalToday();
+  const [month, setMonth] = useState(today.slice(0, 7));
+  const [date, setDate] = useState(today);
+  const [data, setData] = useState<Awaited<ReturnType<typeof loadActivity>> | null>(null);
+  const [reload, setReload] = useState(0);
+  const [editing, setEditing] = useState<Day | null>(null);
+  const [preview, setPreview] = useState<{ report: Report; title: string } | null>(null);
+  const [deleting, setDeleting] = useState<string[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const period = monthOf(month);
+  const week = weekOf(date);
+  const author = profile?.display_name || user?.user_metadata?.display_name || user?.email || 'Staff member';
+  const userId = user?.id;
+  const rangeStart = weekOf(period.start).start;
+  const rangeEnd = weekOf(period.end).end;
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!userId) return;
+    let active = true;
+    setData(null);
+    setError('');
+    loadActivity(userId, { start: rangeStart, end: rangeEnd }).then((loaded) => {
+      if (active) setData(loaded);
+    }).catch((err) => {
+      console.error(err);
+      if (active) setError('Could not load activity reports. Try reloading.');
+    });
+    return () => { active = false; };
+  }, [userId, rangeStart, rangeEnd, reload]);
 
-  const stats = useMemo(() => {
-    const total = candidates.length;
-    const byStatus: Record<string, number> = {};
-    const byExpiry: Record<ComplianceDateField, { valid: number; expiring: number; expired: number; missing: number }> = {
-      dbs_expiry_date: { valid: 0, expiring: 0, expired: 0, missing: 0 },
-      passport_expiry_date: { valid: 0, expiring: 0, expired: 0, missing: 0 },
-      rtw_expiry_date: { valid: 0, expiring: 0, expired: 0, missing: 0 },
-      evisa_expiry_date: { valid: 0, expiring: 0, expired: 0, missing: 0 },
-      cos_expiry_date: { valid: 0, expiring: 0, expired: 0, missing: 0 },
-      pmva_expiry_date: { valid: 0, expiring: 0, expired: 0, missing: 0 },
-      training_expiry_date: { valid: 0, expiring: 0, expired: 0, missing: 0 },
-    };
+  async function run(action: () => Promise<void>, success: string) {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    setNotice('');
+    try { await action(); setNotice(success); }
+    catch (err) { console.error(err); setError('Could not save this change. Please try again.'); }
+    finally { setSaving(false); }
+  }
 
-    for (const c of candidates) {
-      byStatus[c.status] = (byStatus[c.status] ?? 0) + 1;
-      for (const field of COMPLIANCE_DATE_FIELDS) {
-        byExpiry[field][c.expiryStatuses[field]]++;
+  const savedWeeks = data?.reports.filter((row) => row.kind === 'week' && row.content.end >= period.start && row.period_start <= period.end)
+    .sort((a, b) => a.period_start.localeCompare(b.period_start)) ?? [];
+  const savedMonth = data?.reports.find((row) => row.kind === 'month' && row.period_start === period.start)?.content;
+  const autoToday = summarize({ start: date, end: date }, {}, data?.events ?? [], author).counts;
+
+  function saveDaily(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editing || !userId || !data) return;
+    const payload = { ...editing, other: editing.other.filter((work) => work.title.trim()).map((work) => ({
+      title: work.title.trim(), quantity: work.quantity, description: work.description.trim(),
+    })) };
+    void run(async () => {
+      await saveActivity(userId, 'day', date, payload);
+      setData({ ...data, days: { ...data.days, [date]: payload } });
+      setEditing(null);
+    }, 'Daily activity saved.');
+  }
+
+  function saveReport(kind: 'week' | 'month') {
+    if (!userId || !data) return;
+    const scope = kind === 'week' ? week : period;
+    const report = summarize(scope, data.days, data.events, author);
+    if (kind === 'month') {
+      report.weeks = [];
+      for (let start = period.start; start <= period.end;) {
+        const end = weekOf(start).end < period.end ? weekOf(start).end : period.end;
+        const slice = summarize({ start, end }, data.days, data.events, author);
+        report.weeks.push({ start, end, counts: slice.counts });
+        start = addDays(end, 1);
       }
     }
-
-    const complianceRate = total > 0
-      ? Math.round((candidates.filter((c) => !c.isDoNotBook && !c.isExpiringSoon).length / total) * 100)
-      : 0;
-
-    return { total, byStatus, byExpiry, complianceRate };
-  }, [candidates]);
-
-  const handleExport = () => {
-    const csv = exportToCSV(candidates);
-    downloadCSV(`oakwood24-compliance-report-${new Date().toISOString().split('T')[0]}.csv`, csv);
-  };
-
-  if (loading) {
-    return <div className="flex items-center justify-center py-20"><Spinner className="w-8 h-8" /></div>;
+    void run(async () => {
+      await saveActivity(userId, kind, scope.start, report);
+      setData({ ...data, reports: [...data.reports.filter((row) => row.kind !== kind || row.period_start !== scope.start),
+        { kind, period_start: scope.start, content: report }] });
+      setPreview({ report, title: kind === 'week' ? 'Weekly Activity Report' : 'Monthly Activity Report' });
+    }, kind === 'week' ? 'Weekly report saved.' : 'Monthly report generated and saved.');
   }
 
-  if (candidates.length === 0) {
-    return (
-      <div className="animate-fade-in">
-        <PageHeader title="Reports" subtitle="Compliance analytics and exports." />
-        <Card>
-          <EmptyState
-            icon={<BarChart3 size={28} />}
-            title="No data to report yet"
-            description="Import candidates to see compliance charts and statistics."
-          />
-        </Card>
-      </div>
-    );
-  }
-
-  const statusColors: Record<string, string> = {
-    active: 'bg-success-500',
-    inactive: 'bg-cream-300',
-    no_zoho_remark: 'bg-warning-500',
-    pending: 'bg-pink-400',
-    archived: 'bg-pink-200',
-  };
-
-  const expiryColors = {
-    valid: 'bg-success-500',
-    expiring: 'bg-warning-500',
-    expired: 'bg-danger-500',
-    missing: 'bg-cream-300',
-  };
-
-  return (
-    <div className="animate-fade-in">
-      <PageHeader
-        title="Reports"
-        subtitle="Compliance analytics and data exports."
-        action={
-          <Button onClick={handleExport}>
-            <Download size={16} /> Export to CSV
-          </Button>
-        }
-      />
-
-      {/* Top stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-        <Card className="animate-fade-in-up stagger-1">
-          <CardBody className="pt-5">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-success-100 text-success-600 flex items-center justify-center">
-                <TrendingUp size={20} />
-              </div>
-              <div>
-                <p className="text-3xl font-bold text-pink-900 tabular-nums">{stats.complianceRate}%</p>
-                <p className="text-xs text-pink-400">Compliance Rate</p>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-        <Card className="animate-fade-in-up stagger-2">
-          <CardBody className="pt-5">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-pink-100 text-pink-600 flex items-center justify-center">
-                <FileSpreadsheet size={20} />
-              </div>
-              <div>
-                <p className="text-3xl font-bold text-pink-900 tabular-nums">{stats.total}</p>
-                <p className="text-xs text-pink-400">Total Candidates</p>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-        <Card className="animate-fade-in-up stagger-3">
-          <CardBody className="pt-5">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-danger-100 text-danger-600 flex items-center justify-center">
-                <PieChart size={20} />
-              </div>
-              <div>
-                <p className="text-3xl font-bold text-pink-900 tabular-nums">{candidates.filter((c) => c.isDoNotBook).length}</p>
-                <p className="text-xs text-pink-400">Do Not Book</p>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Status distribution */}
-        <Card>
-          <CardHeader><CardTitle>Status Distribution</CardTitle></CardHeader>
-          <CardBody>
-            <div className="space-y-3">
-              {Object.entries(stats.byStatus).map(([status, count]) => {
-                const pct = stats.total > 0 ? (count / stats.total) * 100 : 0;
-                return (
-                  <div key={status}>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-sm font-medium text-pink-700">
-                        {STATUS_LABELS[status as keyof typeof STATUS_LABELS] ?? status}
-                      </span>
-                      <span className="text-sm text-pink-400 tabular-nums">{count} ({Math.round(pct)}%)</span>
-                    </div>
-                    <div className="h-2.5 rounded-full bg-pink-100 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all-soft ${statusColors[status] ?? 'bg-pink-400'}`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </CardBody>
-        </Card>
-
-        {/* Document expiry breakdown */}
-        <Card>
-          <CardHeader><CardTitle>Document Expiry Breakdown</CardTitle></CardHeader>
-          <CardBody>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="text-left text-xs font-semibold text-pink-400 uppercase tracking-wider border-b border-pink-100">
-                    <th className="pb-2 pr-3">Document</th>
-                    <th className="pb-2 pr-3 text-center">Valid</th>
-                    <th className="pb-2 pr-3 text-center">Expiring</th>
-                    <th className="pb-2 pr-3 text-center">Expired</th>
-                    <th className="pb-2 text-center">Missing</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {COMPLIANCE_DATE_FIELDS.map((field) => {
-                    const e = stats.byExpiry[field];
-                    return (
-                      <tr key={field} className="border-b border-pink-50">
-                        <td className="py-2.5 pr-3 text-sm font-medium text-pink-900">
-                          {COMPLIANCE_DATE_LABELS[field]}
-                        </td>
-                        <td className="py-2.5 pr-3 text-center">
-                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-success-100 text-success-600 text-sm font-semibold">{e.valid}</span>
-                        </td>
-                        <td className="py-2.5 pr-3 text-center">
-                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-warning-100 text-warning-600 text-sm font-semibold">{e.expiring}</span>
-                        </td>
-                        <td className="py-2.5 pr-3 text-center">
-                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-danger-100 text-danger-600 text-sm font-semibold">{e.expired}</span>
-                        </td>
-                        <td className="py-2.5 text-center">
-                          <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-cream-200 text-pink-500 text-sm font-semibold">{e.missing}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </CardBody>
-        </Card>
-
-        {/* Visual compliance bars */}
-        <Card className="lg:col-span-2">
-          <CardHeader><CardTitle>Compliance Timeline</CardTitle></CardHeader>
-          <CardBody>
-            <div className="space-y-4">
-              {COMPLIANCE_DATE_FIELDS.map((field) => {
-                const e = stats.byExpiry[field];
-                const total = e.valid + e.expiring + e.expired + e.missing;
-                if (total === 0) return null;
-                return (
-                  <div key={field}>
-                    <p className="text-sm font-medium text-pink-700 mb-2">{COMPLIANCE_DATE_LABELS[field]}</p>
-                    <div className="flex h-6 rounded-lg overflow-hidden gap-0.5">
-                      <div className={`${expiryColors.valid} transition-all-soft flex items-center justify-center text-xs text-white font-semibold`} style={{ width: `${(e.valid / total) * 100}%` }}>
-                        {e.valid > 0 && e.valid}
-                      </div>
-                      <div className={`${expiryColors.expiring} transition-all-soft flex items-center justify-center text-xs text-white font-semibold`} style={{ width: `${(e.expiring / total) * 100}%` }}>
-                        {e.expiring > 0 && e.expiring}
-                      </div>
-                      <div className={`${expiryColors.expired} transition-all-soft flex items-center justify-center text-xs text-white font-semibold`} style={{ width: `${(e.expired / total) * 100}%` }}>
-                        {e.expired > 0 && e.expired}
-                      </div>
-                      <div className={`${expiryColors.missing} transition-all-soft flex items-center justify-center text-xs text-pink-600 font-semibold`} style={{ width: `${(e.missing / total) * 100}%` }}>
-                        {e.missing > 0 && e.missing}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mt-4 flex flex-wrap gap-4 text-xs text-pink-500">
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-success-500" /> Valid</span>
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-warning-500" /> Expiring</span>
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-danger-500" /> Expired</span>
-              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded bg-cream-300" /> Missing</span>
-            </div>
-          </CardBody>
-        </Card>
-      </div>
-    </div>
-  );
+  return <div className="space-y-5">
+    <PageHeader title="Activity Reports" subtitle="Log your work and prepare weekly and monthly reports."
+      action={<Button disabled={!data || saving} onClick={() => { setError(''); setEditing(data?.days[date] ?? blankDay); }}>Log daily activity</Button>} />
+    {error && <div role="alert" className="text-sm text-danger-600">{error}{!data &&
+      <Button variant="outline" onClick={() => setReload((value) => value + 1)}>Reload reports</Button>}</div>}
+    {notice && <p role="status" className="text-sm text-pink-800">{notice}</p>}
+    <Card><CardBody className="flex flex-wrap items-end gap-3">
+      <Input label="Reporting month" type="month" value={month} max={today.slice(0, 7)} disabled={saving}
+        onChange={(event) => {
+          const value = event.target.value;
+          if (!/^\d{4}-\d{2}$/.test(value)) return;
+          setMonth(value); setDate(value === today.slice(0, 7) ? today : `${value}-01`); setPreview(null);
+        }} />
+      <Input label="Activity date" type="date" value={date} min={period.start} max={period.end < today ? period.end : today}
+        disabled={saving} onChange={(event) => {
+          const value = event.target.value;
+          if (value >= period.start && value <= period.end && value <= today) setDate(value);
+        }} />
+      <Button variant="outline" disabled={!data || saving} onClick={() => saveReport('week')}>Save week</Button>
+      <Button disabled={!data || saving} onClick={() => saveReport('month')}>Generate monthly report</Button>
+      <p className="basis-full text-sm text-pink-700">Selected week {periodLabel(week)} · Dhaka time</p>
+    </CardBody></Card>
+    {!data && !error && <Spinner />}
+    {data && <>
+      <Card>
+        <CardHeader><CardTitle>Daily activity for {formatDate(date)}</CardTitle></CardHeader>
+        <CardBody className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {metricKeys.map((key) => <div key={key} className="rounded-xl bg-pink-50 p-3">
+            <p className="text-sm text-pink-800">{metrics[key]}</p>
+            <p className="text-xl font-semibold text-pink-900">{data.days[date]?.counts[key] ?? autoToday[key]}</p>
+          </div>)}
+          <p className="col-span-full text-sm text-pink-700">{data.days[date]?.other.length ?? 0} other work entries</p>
+        </CardBody>
+      </Card>
+      <Card>
+        <CardHeader><CardTitle>Saved weekly reports · {monthFormat.format(new Date(period.start))}</CardTitle></CardHeader>
+        <CardBody className="space-y-3">
+          {savedWeeks.length ? <div className="overflow-x-auto"><table className="w-full text-sm text-pink-900">
+            <thead><tr className="border-b border-pink-100"><th className="p-2 text-left">Week</th>
+              {metricKeys.map((key) => <th className="p-2 text-right" key={key}>{metrics[key]}</th>)}
+              <th className="p-2 text-right">Options</th></tr></thead>
+            <tbody>{savedWeeks.map((row) => <tr className="border-b border-pink-100" key={row.period_start}>
+              <td className="p-2">{periodLabel(row.content)}</td>
+              {metricKeys.map((key) => <td className="p-2 text-right" key={key}>{row.content.counts[key]}</td>)}
+              <td className="whitespace-nowrap p-2 text-right">
+                <Button size="sm" variant="outline" onClick={() => setPreview({ report: row.content, title: 'Weekly Activity Report' })}>View</Button>
+                <Button size="sm" variant="ghost" onClick={() => { setError(''); setDeleting([row.period_start]); }}>Delete</Button>
+              </td>
+            </tr>)}</tbody>
+          </table></div> : <p className="text-sm text-pink-700">No saved weekly reports for this month.</p>}
+          {!!savedWeeks.length && <Button variant="outline" onClick={() => { setError(''); setDeleting(savedWeeks.map((row) => row.period_start)); }}>Delete all saved weeks</Button>}
+        </CardBody>
+      </Card>
+      {savedMonth && <Card><CardHeader><CardTitle>Saved monthly report</CardTitle></CardHeader>
+        <CardBody><Button variant="outline" onClick={() => setPreview({ report: savedMonth, title: 'Monthly Activity Report' })}>View monthly report</Button></CardBody>
+      </Card>}
+    </>}
+    {preview && <Card>
+      <CardHeader><Button variant="outline" onClick={() => window.print()}>Print / Save PDF</Button></CardHeader>
+      <CardBody><ReportContent {...preview} /></CardBody>
+    </Card>}
+    {preview && createPortal(<div id="report-paper" className="hidden">
+      <style>{'@media print { body > :not(#report-paper) { display: none !important; } #report-paper { display: block !important; color: black; font-size: 11pt; } @page { margin: 15mm; } tr { break-inside: avoid; } }'}</style>
+      <ReportContent {...preview} />
+    </div>, document.body)}
+    <Modal open={!!editing} onClose={() => setEditing(null)} dismissible={!saving} title={`Log activity · ${formatDate(date)}`} size="lg">
+      {editing && <form className="space-y-4" onSubmit={saveDaily}>
+        <div className="grid grid-cols-2 gap-3">
+          {metricKeys.map((key) => <Input key={key} label={metrics[key]} type="number" min={0} max={99999}
+            placeholder={String(autoToday[key])} value={editing.counts[key] ?? ''} onChange={(event) => {
+              const counts = { ...editing.counts };
+              if (event.target.value === '') delete counts[key]; else counts[key] = event.target.valueAsNumber;
+              setEditing({ ...editing, counts });
+            }} />)}
+        </div>
+        <p className="text-sm text-pink-700">Leave {metricKeys.filter((key) => automatic.has(key)).map((key) => metrics[key].toLowerCase()).join(', ')} blank to use portal counts. Enter your calls manually.</p>
+        <p className="text-sm text-pink-700">Automatic chased totals count each candidate once per period. A corrected day contributes the number you enter instead of that day’s portal records.</p>
+        {editing.other.map((work, index) => <div key={index} className="space-y-2 rounded-xl border border-pink-100 p-3">
+          <Input label="Other work" required maxLength={160} value={work.title}
+            onChange={(event) => setEditing({ ...editing, other: editing.other.map((item, i) => i === index ? { ...item, title: event.target.value } : item) })} />
+          <Input label="Quantity (optional)" type="number" min={0} max={99999} value={work.quantity}
+            onChange={(event) => setEditing({ ...editing, other: editing.other.map((item, i) => i === index ? { ...item, quantity: event.target.value } : item) })} />
+          <Textarea label="Description (optional)" maxLength={600} rows={2} value={work.description}
+            onChange={(event) => setEditing({ ...editing, other: editing.other.map((item, i) => i === index ? { ...item, description: event.target.value } : item) })} />
+          <Button type="button" variant="ghost" onClick={() => setEditing({ ...editing, other: editing.other.filter((_, i) => i !== index) })}>Remove entry</Button>
+        </div>)}
+        {error && <p role="alert" className="text-sm text-danger-600">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" disabled={saving || editing.other.length >= 20} onClick={() => setEditing({ ...editing, other: [...editing.other, blankWork] })}>Add other work</Button>
+          <Button type="submit" loading={saving}>Save daily activity</Button>
+        </div>
+      </form>}
+    </Modal>
+    <Modal open={!!deleting} title="Delete saved weekly reports?" onClose={() => setDeleting(null)} dismissible={!saving}>
+      <p className="mb-4">Delete {deleting?.length} saved weekly report(s)? Daily activity and saved monthly reports are kept.</p>
+      {error && <p role="alert" className="mb-3 text-sm text-danger-600">{error}</p>}
+      <Button variant="danger" loading={saving} onClick={() => {
+        if (!deleting || !userId || !data) return;
+        void run(async () => {
+          await deleteWeeks(userId, deleting);
+          setData({ ...data, reports: data.reports.filter((row) => row.kind !== 'week' || !deleting.includes(row.period_start)) });
+          setPreview(null);
+          setDeleting(null);
+        }, 'Saved weekly reports deleted.');
+      }}>Delete saved reports</Button>
+    </Modal>
+  </div>;
 }
