@@ -135,7 +135,6 @@ export function DailyQueuePage() {
   const notes = items.filter(({ kind }) => kind === 'note');
   const open = tasks.filter(({ status }) => status === 'working' || status === 'todo')
     .sort((a, b) => Number(b.status === 'working') - Number(a.status === 'working'));
-  const closed = tasks.filter(({ closed_at }) => closed_at);
 
   const renderItem = (item: QueueItem) => {
     const colors = creatorColors(item.added_by);
@@ -184,10 +183,13 @@ export function DailyQueuePage() {
             <Button onClick={() => openDraft('task')}>Add task</Button>
             {open.length ? <ul className="space-y-2">{open.map(renderItem)}</ul>
               : <p className="text-sm text-pink-700">No open tasks.</p>}
-            <details>
-              <summary className="cursor-pointer text-sm font-semibold text-pink-800">Done and cancelled ({closed.length})</summary>
-              {closed.length > 0 && <ul className="mt-2 space-y-2">{closed.map(renderItem)}</ul>}
-            </details>
+            {(['done', 'cancelled'] as const).map((status) => {
+              const completed = tasks.filter((item) => item.status === status);
+              return <details key={status} className="rounded-xl border border-pink-100 bg-pink-50/50 p-3">
+                <summary className="cursor-pointer text-sm font-semibold text-pink-800">{statuses[status]} ({completed.length})</summary>
+                {completed.length > 0 && <ul className="mt-2 space-y-2">{completed.map(renderItem)}</ul>}
+              </details>;
+            })}
           </CardBody>
         </Card>
         <Card>
