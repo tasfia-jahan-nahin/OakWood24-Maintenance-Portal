@@ -20,6 +20,21 @@ type QueueItem = {
 type Draft = Pick<QueueItem, 'kind' | 'title' | 'remark' | 'status'> & { id?: string };
 const fields = 'id,kind,title,remark,status,closed_at,added_by';
 
+function creatorColors(creator: string | null) {
+  if (!creator) return { stripe: '#94a3b8', background: '#f1f5f9', text: '#334155' };
+
+  let hash = 2166136261;
+  for (const character of creator.trim().normalize('NFKC').toLowerCase()) {
+    hash = Math.imul(hash ^ character.codePointAt(0)!, 16777619);
+  }
+  const hue = (hash >>> 0) % 360;
+  return {
+    stripe: `hsl(${hue} 58% 43%)`,
+    background: `hsl(${hue} 65% 93%)`,
+    text: `hsl(${hue} 55% 25%)`,
+  };
+}
+
 export function DailyQueuePage() {
   const [items, setItems] = useState<QueueItem[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -122,30 +137,39 @@ export function DailyQueuePage() {
     .sort((a, b) => Number(b.status === 'working') - Number(a.status === 'working'));
   const closed = tasks.filter(({ closed_at }) => closed_at);
 
-  const renderItem = (item: QueueItem) => (
-    <li key={item.id} className="space-y-2 rounded-xl border border-pink-100 p-3">
-      <h3 className="break-words font-semibold text-pink-900">{item.title}</h3>
-      <p className="break-words text-xs text-pink-700">{item.added_by ? `Added by ${item.added_by}` : 'Creator not recorded'}</p>
-      {item.remark && <p className="whitespace-pre-wrap break-words text-sm text-pink-800">{item.remark}</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        {item.kind === 'task' && <Select aria-label={`Status for ${item.title}`} value={item.status} disabled={saving}
-          onChange={(event) => void changeStatus(item, event.target.value as QueueStatus)}>
-          {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </Select>}
-        <Button size="sm" variant="outline" disabled={saving} onClick={() => openDraft(item.kind, item)}>Edit</Button>
-        {item.kind === 'note' && <>
-          <Button size="sm" variant="outline" disabled={saving} onClick={() => {
-            setDialogError('');
-            setDraft({ kind: 'task', title: item.title, remark: item.remark, status: 'todo' });
-          }}>Copy to queue</Button>
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => {
-            setDialogError('');
-            setDeleting(item);
-          }}>Delete note</Button>
-        </>}
-      </div>
-    </li>
-  );
+  const renderItem = (item: QueueItem) => {
+    const colors = creatorColors(item.added_by);
+    return (
+      <li key={item.id} className="space-y-2 rounded-xl border border-pink-100 border-l-4 p-3"
+        style={{ borderLeftColor: colors.stripe }}>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="min-w-0 break-words font-semibold text-pink-900">{item.title}</h3>
+          <span className="min-w-0 max-w-full break-words rounded-full px-2 py-1 text-xs font-medium"
+            style={{ backgroundColor: colors.background, color: colors.text }}>
+            {item.added_by ? `Added by ${item.added_by}` : 'Creator not recorded'}
+          </span>
+        </div>
+        {item.remark && <p className="whitespace-pre-wrap break-words text-sm text-pink-800">{item.remark}</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          {item.kind === 'task' && <Select aria-label={`Status for ${item.title}`} value={item.status} disabled={saving}
+            onChange={(event) => void changeStatus(item, event.target.value as QueueStatus)}>
+            {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </Select>}
+          <Button size="sm" variant="outline" disabled={saving} onClick={() => openDraft(item.kind, item)}>Edit</Button>
+          {item.kind === 'note' && <>
+            <Button size="sm" variant="outline" disabled={saving} onClick={() => {
+              setDialogError('');
+              setDraft({ kind: 'task', title: item.title, remark: item.remark, status: 'todo' });
+            }}>Copy to queue</Button>
+            <Button size="sm" variant="ghost" disabled={saving} onClick={() => {
+              setDialogError('');
+              setDeleting(item);
+            }}>Delete note</Button>
+          </>}
+        </div>
+      </li>
+    );
+  };
 
   return (
     <div className="space-y-5">
