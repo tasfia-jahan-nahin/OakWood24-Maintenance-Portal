@@ -5,6 +5,7 @@ import { PageHeader, Spinner } from '@/components/ui/EmptyState';
 import { Input, Select, Textarea } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/context/AuthContext';
 
 const statuses = { todo: 'To do', working: 'Working', done: 'Done', cancelled: 'Cancelled' };
 type QueueStatus = keyof typeof statuses;
@@ -16,9 +17,10 @@ type QueueItem = {
   status: QueueStatus;
   closed_at: string | null;
   added_by: string | null;
+  creator_id: string | null;
 };
 type Draft = Pick<QueueItem, 'kind' | 'title' | 'remark' | 'status'> & { id?: string };
-const fields = 'id,kind,title,remark,status,closed_at,added_by';
+const fields = 'id,kind,title,remark,status,closed_at,added_by,creator_id';
 
 function creatorColors(creator: string | null) {
   if (!creator) return { stripe: '#94a3b8', background: '#f1f5f9', text: '#334155' };
@@ -36,6 +38,7 @@ function creatorColors(creator: string | null) {
 }
 
 export function DailyQueuePage() {
+  const { user, isAdmin } = useAuth();
   const [items, setItems] = useState<QueueItem[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [deleting, setDeleting] = useState<QueueItem | null>(null);
@@ -115,17 +118,17 @@ export function DailyQueuePage() {
     }
   }
 
-  async function removeNote() {
+  async function removeEntry() {
     if (!deleting || saving) return;
     setSaving(true);
     setDialogError('');
     try {
-      const { error } = await supabase.from('daily_queue').delete().eq('id', deleting.id).eq('kind', 'note');
-      if (error) throw error;
+      const { data, error } = await supabase.from('daily_queue').delete().eq('id', deleting.id).select('id').maybeSingle();
+      if (error || !data) throw error ?? new Error('This entry is unavailable.');
       setItems((current) => current.filter((item) => item.id !== deleting.id));
       setDeleting(null);
     } catch {
-      setDialogError('Could not delete the note. Try again.');
+      setDialogError(`Could not delete this ${deleting.kind}. Refresh the queue and try again.`);
     } finally {
       setSaving(false);
     }
@@ -155,16 +158,16 @@ export function DailyQueuePage() {
             {Object.entries(statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Select>}
           <Button size="sm" variant="outline" disabled={saving} onClick={() => openDraft(item.kind, item)}>Edit</Button>
-          {item.kind === 'note' && <>
+          {item.kind === 'note' &&
             <Button size="sm" variant="outline" disabled={saving} onClick={() => {
               setDialogError('');
               setDraft({ kind: 'task', title: item.title, remark: item.remark, status: 'todo' });
-            }}>Copy to queue</Button>
+            }}>Copy to queue</Button>}
+          {(item.kind === 'note' || isAdmin || (user && item.creator_id === user.id)) &&
             <Button size="sm" variant="ghost" disabled={saving} onClick={() => {
               setDialogError('');
               setDeleting(item);
-            }}>Delete note</Button>
-          </>}
+            }}>Delete {item.kind}</Button>}
         </div>
       </li>
     );
@@ -213,12 +216,12 @@ export function DailyQueuePage() {
           <Button type="submit" loading={saving}>Save {draft.kind}</Button>
         </form>}
       </Modal>
-      <Modal open={!!deleting} title="Delete note?" dismissible={!saving} onClose={() => setDeleting(null)}>
+      <Modal open={!!deleting} title={`Delete ${deleting?.kind ?? 'entry'}?`} dismissible={!saving} onClose={() => setDeleting(null)}>
         <p className="mb-4 break-words text-pink-800">{deleting?.title}</p>
         {dialogError && <p role="alert" className="mb-4 text-sm text-danger-600">{dialogError}</p>}
         <div className="flex gap-2">
           <Button variant="outline" disabled={saving} onClick={() => setDeleting(null)}>Cancel</Button>
-          <Button variant="danger" loading={saving} onClick={() => void removeNote()}>Delete note</Button>
+          <Button variant="danger" loading={saving} onClick={() => void removeEntry()}>Delete {deleting?.kind}</Button>
         </div>
       </Modal>
     </div>
