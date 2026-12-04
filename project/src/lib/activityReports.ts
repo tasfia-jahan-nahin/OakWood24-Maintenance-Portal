@@ -3,7 +3,7 @@ import { supabase } from './supabase';
 export const metrics = {
   proformas: 'Proformas completed', queries: 'Queries resolved', approvals: 'Approvals given',
   activated: 'Candidates activated', inactivated: 'Candidates inactivated', calls: 'Calls made',
-  chased: 'Candidates chased',
+  emails: 'Emails sent', chased: 'Candidates chased',
 };
 export type Metric = keyof typeof metrics;
 export const metricKeys = Object.keys(metrics) as Metric[];

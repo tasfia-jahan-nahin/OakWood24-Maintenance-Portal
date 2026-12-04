@@ -26,13 +26,14 @@ function ReportContent({ report, title }: { report: Report; title: string }) {
     <p>Oakwood24 Maintenance Portal</p>
     <p>Prepared by {report.author} · {periodLabel(report)}</p>
     <p className="my-4">During this period, I completed {report.counts.proformas} proformas,
-      resolved {report.counts.queries} queries, gave {report.counts.approvals} approvals, and made {report.counts.calls} calls.
+      resolved {report.counts.queries} queries, gave {report.counts.approvals} approvals, made {report.counts.calls} calls,
+      and sent {report.counts.emails ?? 0} emails.
       {' '}I activated {report.counts.activated} candidates, inactivated {report.counts.inactivated},
       and chased {report.counts.chased}.</p>
     <table className="w-full border-collapse text-sm">
       <thead><tr className="border-b"><th className="p-2 text-left">Activity</th><th className="p-2 text-right">Total</th></tr></thead>
       <tbody>{metricKeys.map((key) => <tr key={key} className="border-b">
-        <td className="p-2">{metrics[key]}</td><td className="p-2 text-right">{report.counts[key]}</td>
+        <td className="p-2">{metrics[key]}</td><td className="p-2 text-right">{report.counts[key] ?? 0}</td>
       </tr>)}</tbody>
     </table>
     {!!report.weeks?.length && <>
@@ -43,7 +44,7 @@ function ReportContent({ report, title }: { report: Report; title: string }) {
             {metricKeys.map((key) => <th key={key} className="p-1 text-right">{metrics[key]}</th>)}</tr></thead>
           <tbody>{report.weeks.map((week) => <tr key={week.start} className="border-b">
             <td className="p-1">{periodLabel(week)}</td>
-            {metricKeys.map((key) => <td key={key} className="p-1 text-right">{week.counts[key]}</td>)}
+            {metricKeys.map((key) => <td key={key} className="p-1 text-right">{week.counts[key] ?? 0}</td>)}
           </tr>)}</tbody>
         </table>
       </div>
@@ -184,7 +185,7 @@ export function ReportsPage() {
               <th className="p-2 text-right">Options</th></tr></thead>
             <tbody>{savedWeeks.map((row) => <tr className="border-b border-pink-100" key={row.period_start}>
               <td className="p-2">{periodLabel(row.content)}</td>
-              {metricKeys.map((key) => <td className="p-2 text-right" key={key}>{row.content.counts[key]}</td>)}
+              {metricKeys.map((key) => <td className="p-2 text-right" key={key}>{row.content.counts[key] ?? 0}</td>)}
               <td className="whitespace-nowrap p-2 text-right">
                 <Button size="sm" variant="outline" onClick={() => setPreview({ report: row.content, title: 'Weekly Activity Report' })}>View</Button>
                 <Button size="sm" variant="ghost" onClick={() => { setError(''); setDeleting([row.period_start]); }}>Delete</Button>
@@ -216,7 +217,7 @@ export function ReportsPage() {
               setEditing({ ...editing, counts });
             }} />)}
         </div>
-        <p className="text-sm text-pink-700">Leave {metricKeys.filter((key) => automatic.has(key)).map((key) => metrics[key].toLowerCase()).join(', ')} blank to use portal counts. Enter your calls manually.</p>
+        <p className="text-sm text-pink-700">Leave {metricKeys.filter((key) => automatic.has(key)).map((key) => metrics[key].toLowerCase()).join(', ')} blank to use portal counts. Enter your calls and emails manually.</p>
         <p className="text-sm text-pink-700">Automatic chased totals count each candidate once per period. A corrected day contributes the number you enter instead of that day’s portal records.</p>
         {editing.other.map((work, index) => <div key={index} className="space-y-2 rounded-xl border border-pink-100 p-3">
           <Input label="Other work" required maxLength={160} value={work.title}
